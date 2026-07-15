@@ -42,7 +42,7 @@ ATENÇÃO / PREMISSAS QUE ASSUMI (ajuste se algo estiver diferente do seu caso):
 COMO AGENDAR PARA RODAR TODO DIA
 --------------------------------------------------------------------------
 Este script roda UMA VEZ e termina (não fica em loop). Para rodar
-automaticamente todo dia, agende no sistema operacional:
+automatica-mente todo dia, agende no sistema operacional:
 
   Linux/Mac (crontab -e), rodando às 8h da manhã:
       0 8 * * * /usr/bin/python3 /caminho/verificar_acompanhamento.py
@@ -54,6 +54,8 @@ automaticamente todo dia, agende no sistema operacional:
 
 import json
 import re
+import urllib.parse
+import webbrowser
 from datetime import date, datetime
 from pathlib import Path
 
@@ -83,7 +85,7 @@ MAPA_COLUNA_PARA_BLOCO = {
     "90 dias": "75 dias (90 dias)",
 }
 
-DATA_TESTE = date(2026, 7,14)  # use None para rodar com a data de hoje
+DATA_TESTE = date(2026, 7,14) # use None para rodar com a data de hoje
 DATA_HOJE = date.today()
 
 DATA_REF = DATA_TESTE if DATA_TESTE is not None else DATA_HOJE
@@ -156,34 +158,38 @@ def personalizar_mensagem_colaborador(template: str, nome_colaborador: str) -> s
 
 
 # ==========================================================================
-# ENVIO — troque pelo seu canal real (e-mail, WhatsApp, Slack, Teams...)
+# ENVIO — Abre as mensagens através do whatsappweb
 # ==========================================================================
 
 def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
     """
-    Stub de envio. Hoje apenas imprime e loga.
-    Troque o corpo desta função pela sua integração real, por exemplo:
-
-    - E-mail (smtplib):
-        import smtplib
-        from email.message import EmailMessage
-        msg = EmailMessage()
-        msg["Subject"] = f"Acompanhamento - {tipo}"
-        msg["From"] = "rh@suaempresa.com"
-        msg["To"] = destinatario  # precisa ser um e-mail
-        msg.set_content(mensagem)
-        with smtplib.SMTP("smtp.suaempresa.com", 587) as s:
-            s.starttls()
-            s.login("usuario", "senha")
-            s.send_message(msg)
-
-    - WhatsApp (ex.: API do Twilio, Meta Cloud API etc.): chame a API
-      da sua fornecedora passando `destinatario` (telefone) e `mensagem`.
+    Envia a mensagem através do WhatsApp Web abrindo o link correspondente no navegador.
+    A higienização do número de contato remove tudo exceto dígitos numéricos.
     """
     print("=" * 70)
-    print(f"[{tipo}] Para: {destinatario}")
+    print(f"[{tipo}] Enviando via WhatsApp para: {destinatario}")
     print(mensagem)
     print("=" * 70)
+
+    # Limpar número de telefone para manter apenas dígitos
+    phone_clean = re.sub(r"\D", "", destinatario)
+    if not phone_clean:
+        print(f"Aviso: Não foi possível realizar o envio pois o contato do gestor ({destinatario}) é inválido.")
+        return
+
+    # Se não tiver código de país, assume o do Brasil (+55)
+    if len(phone_clean) <= 11:
+        phone_clean = "55" + phone_clean
+
+    # Codifica a mensagem para formato de URL
+    encoded_message = urllib.parse.quote(mensagem)
+    whatsapp_url = f"https://web.whatsapp.com/send?phone={phone_clean}&text={encoded_message}"
+
+    print(f"Abrindo navegador para: {whatsapp_url}")
+    try:
+        webbrowser.open(whatsapp_url)
+    except Exception as e:
+        print(f"Erro ao abrir navegador para {destinatario}: {e}")
 
 
 # ==========================================================================
@@ -239,6 +245,8 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     log = carregar_log()
     total_enviadas = 0
 
+    fila_envio_whatsapp = []
+
     for linha in range(2, ws.max_row + 1):
         situacao = ws.cell(row=linha, column=col_situacao).value if col_situacao else None
         if SITUACAO_FILTRO and str(situacao).strip() != SITUACAO_FILTRO:
@@ -272,32 +280,39 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
             msg_gestor = preencher_placeholders_gestor(
                 template["gestor"], nome_gestor or "", nome_colaborador or ""
             )
-            enviar_mensagem(
-                destinatario=nome_gestor or "Gestor não informado",
-                mensagem=msg_gestor,
-                tipo=f"Gestor - {nome_coluna} - {nome_colaborador}",
-            )
 
             chave = f"{contato}|{msg_gestor}"
             if ja_enviado(log, chave):
                 continue
 
-            # # mensagem para o colaborador
-            # msg_colaborador = personalizar_mensagem_colaborador(
-            #     template["colaborador"], nome_colaborador or ""
-            # )
-            # enviar_mensagem(
-            #     destinatario=contato or nome_colaborador,
-            #     mensagem=msg_colaborador,
-            #     tipo=f"Colaborador - {nome_coluna} - {nome_colaborador}",
-            # )
-
+            # Registra no log ANTES do envio via whatsapp web, conforme solicitado
             marcar_enviado(log, chave)
-            total_enviadas += 2
+            total_enviadas += 1
 
+            # Adiciona dados do envio na fila para processamento posterior (após gravar o log)
+            destinatario_final = contato or nome_gestor or "Gestor não informado"
+            fila_envio_whatsapp.append({
+                "destinatario": destinatario_final,
+                "mensagem": msg_gestor,
+                "tipo": f"Gestor - {nome_coluna} - {nome_colaborador}"
+            })
+
+    # Gravar todos os dados no log primeiro!
     salvar_log(log)
-    print(f"\nConcluído. {total_enviadas} mensagens processadas para {hoje.isoformat()}.")
+    print(f"\n[LOG] {total_enviadas} envios registrados com sucesso no log_envios.json.")
+
+    # Agora inicia o envio das mensagens através do whatsapp web
+    if fila_envio_whatsapp:
+        print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
+        for item in fila_envio_whatsapp:
+            enviar_mensagem(
+                destinatario=item["destinatario"],
+                mensagem=item["mensagem"],
+                tipo=item["tipo"]
+            )
+
+    print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
 
 
 if __name__ == "__main__":
-    processar_planilha()
+    enviar_mensagem("+55 85 99621-2954", "Teste de envio de mensagem via WhatsApp Web.", "Teste")
