@@ -56,6 +56,8 @@ import json
 import re
 import urllib.parse
 import webbrowser
+import threading
+import time
 from datetime import date, datetime
 from pathlib import Path
 
@@ -161,6 +163,29 @@ def personalizar_mensagem_colaborador(template: str, nome_colaborador: str) -> s
 # ENVIO — Abre as mensagens através do whatsappweb
 # ==========================================================================
 
+def processar_fila_envio_background(fila_envio, delay_segundos=60):
+    """
+    Processa a fila de mensagens enviando cada uma via WhatsApp Web em segundo plano,
+    com um atraso (delay) de até 1 minuto entre os envios.
+    Garante que as telas abram de forma sequencial e controlada.
+    """
+    if not fila_envio:
+        return
+
+    print(f"\n[WHATSAPP BACKGROUND] Iniciando o envio em segundo plano de {len(fila_envio)} mensagens...")
+    for idx, item in enumerate(fila_envio):
+        # Se não for a primeira mensagem, aplica o delay de até 1 minuto (60 segundos por padrão)
+        if idx > 0:
+            print(f"[WHATSAPP BACKGROUND] Aguardando {delay_segundos} segundos antes do próximo envio...")
+            time.sleep(delay_segundos)
+
+        enviar_mensagem(
+            destinatario=item["destinatario"],
+            mensagem=item["mensagem"],
+            tipo=item["tipo"]
+        )
+    print("\n[WHATSAPP BACKGROUND] Todos os envios em segundo plano foram concluídos.")
+
 def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
     """
     Envia a mensagem através do WhatsApp Web abrindo o link correspondente no navegador.
@@ -187,7 +212,8 @@ def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
 
     print(f"Abrindo navegador para: {whatsapp_url}")
     try:
-        webbrowser.open(whatsapp_url)
+        # Abrir explicitamente na mesma janela/aba se possível (new=0)
+        webbrowser.open(whatsapp_url, new=0)
     except Exception as e:
         print(f"Erro ao abrir navegador para {destinatario}: {e}")
 
@@ -301,18 +327,19 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     salvar_log(log)
     print(f"\n[LOG] {total_enviadas} envios registrados com sucesso no log_envios.json.")
 
-    # Agora inicia o envio das mensagens através do whatsapp web
+    # Agora inicia o envio das mensagens através do WhatsApp Web em segundo plano (background)
     if fila_envio_whatsapp:
-        print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
-        for item in fila_envio_whatsapp:
-            enviar_mensagem(
-                destinatario=item["destinatario"],
-                mensagem=item["mensagem"],
-                tipo=item["tipo"]
-            )
+        thread = threading.Thread(
+            target=processar_fila_envio_background,
+            args=(fila_envio_whatsapp, 60),  # Delay de até 1 minuto (60 segundos)
+            daemon=False
+        )
+        thread.start()
+        print("\n[WHATSAPP] O processo de envio foi iniciado em segundo plano (background).")
+        print("Você pode continuar trabalhando normalmente enquanto os envios são processados com delay.")
 
     print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
 
 
 if __name__ == "__main__":
-    enviar_mensagem("+55 85 99621-2954", "Teste de envio de mensagem via WhatsApp Web.", "Teste")
+    processar_planilha()
