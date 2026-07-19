@@ -54,6 +54,8 @@ automatica-mente todo dia, agende no sistema operacional:
 
 import json
 import re
+import threading
+import time
 import urllib.parse
 import webbrowser
 from datetime import date, datetime
@@ -160,6 +162,26 @@ def personalizar_mensagem_colaborador(template: str, nome_colaborador: str) -> s
 # ==========================================================================
 # ENVIO — Abre as mensagens através do whatsappweb
 # ==========================================================================
+
+def processar_fila_envio(fila, delay=60):
+    """
+    Processa a fila de mensagens enviando cada uma via WhatsApp Web,
+    com um atraso (delay) de até 1 minuto entre os envios.
+    """
+    if not fila:
+        return
+
+    print(f"\n[WHATSAPP] Iniciando o envio de {len(fila)} mensagens com delay de {delay} segundos entre cada uma...")
+    for idx, item in enumerate(fila):
+        if idx > 0:
+            print(f"[WHATSAPP] Aguardando {delay} segundos antes do próximo envio para garantir que abra apenas uma tela por vez...")
+            time.sleep(delay)
+        enviar_mensagem(
+            destinatario=item["destinatario"],
+            mensagem=item["mensagem"],
+            tipo=item["tipo"]
+        )
+
 
 def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
     """
@@ -301,18 +323,19 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     salvar_log(log)
     print(f"\n[LOG] {total_enviadas} envios registrados com sucesso no log_envios.json.")
 
-    # Agora inicia o envio das mensagens através do whatsapp web
+    # Agora inicia o envio das mensagens através do WhatsApp Web em segundo plano (background)
     if fila_envio_whatsapp:
-        print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
-        for item in fila_envio_whatsapp:
-            enviar_mensagem(
-                destinatario=item["destinatario"],
-                mensagem=item["mensagem"],
-                tipo=item["tipo"]
-            )
+        thread = threading.Thread(
+            target=processar_fila_envio,
+            args=(fila_envio_whatsapp, 60),  # Delay de até 1 minuto (60 segundos)
+            daemon=False
+        )
+        thread.start()
+        print("\n[WHATSAPP] O processo de envio foi iniciado em segundo plano (background).")
+        print("Você pode continuar trabalhando normalmente enquanto os envios são processados com delay.")
 
     print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
 
 
 if __name__ == "__main__":
-    enviar_mensagem("+55 85 99621-2954", "Teste de envio de mensagem via WhatsApp Web.", "Teste")
+    processar_planilha()
