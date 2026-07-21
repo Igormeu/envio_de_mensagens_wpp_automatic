@@ -56,6 +56,8 @@ import json
 import re
 import urllib.parse
 import webbrowser
+import threading
+import time
 from datetime import date, datetime
 from pathlib import Path
 
@@ -85,10 +87,13 @@ MAPA_COLUNA_PARA_BLOCO = {
     "90 dias": "75 dias (90 dias)",
 }
 
-DATA_TESTE = date(2026, 7,14) # use None para rodar com a data de hoje
+DATA_TESTE = date(2026, 7, 14) # use None para rodar com a data de hoje
 DATA_HOJE = date.today()
 
 DATA_REF = DATA_TESTE if DATA_TESTE is not None else DATA_HOJE
+
+# Delay em segundos entre os envios de mensagens para evitar abertura de múltiplas telas simultâneas
+DELAY_ENTRE_ENVIOS = 60
 
 # ==========================================================================
 # LEITURA DA ABA "MENSAGENS" (templates)
@@ -143,7 +148,7 @@ def preencher_placeholders_gestor(template: str, nome_gestor: str, nome_colabora
         except StopIteration:
             return match.group(0)  # sobrou placeholder sem valor: mantém
 
-    # qualquer sequência de 5+ underscores é tratada como campo em branco
+    # qualquer sequência de 5+ underscores é treated como campo em branco
     return re.sub(r"_{5,}", substituir, template)
 
 
@@ -161,14 +166,14 @@ def personalizar_mensagem_colaborador(template: str, nome_colaborador: str) -> s
 # ENVIO — Abre as mensagens através do whatsappweb
 # ==========================================================================
 
-def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
+def enviar_mensagem(destinatario: str, message: str, tipo: str):
     """
     Envia a mensagem através do WhatsApp Web abrindo o link correspondente no navegador.
     A higienização do número de contato remove tudo exceto dígitos numéricos.
     """
     print("=" * 70)
     print(f"[{tipo}] Enviando via WhatsApp para: {destinatario}")
-    print(mensagem)
+    print(message)
     print("=" * 70)
 
     # Limpar número de telefone para manter apenas dígitos
@@ -182,7 +187,7 @@ def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
         phone_clean = "55" + phone_clean
 
     # Codifica a mensagem para formato de URL
-    encoded_message = urllib.parse.quote(mensagem)
+    encoded_message = urllib.parse.quote(message)
     whatsapp_url = f"https://web.whatsapp.com/send?phone={phone_clean}&text={encoded_message}"
 
     print(f"Abrindo navegador para: {whatsapp_url}")
@@ -223,95 +228,103 @@ def marcar_enviado(log, chave):
 # ==========================================================================
 
 def processar_planilha(caminho=CAMINHO_PLANILHA):
-    hoje = DATA_REF
+    def _executar():
+        hoje = DATA_REF
 
-    wb = openpyxl.load_workbook(caminho, data_only=True)
-    templates = carregar_templates_mensagens(wb)
-    ws = wb[ABA_ACOMPANHAMENTO]
+        wb = openpyxl.load_workbook(caminho, data_only=True)
+        templates = carregar_templates_mensagens(wb)
+        ws = wb[ABA_ACOMPANHAMENTO]
 
-    # mapeia nome da coluna -> índice, lendo o cabeçalho (linha 1)
-    cabecalho = {}
-    for col in range(1, ws.max_column + 1):
-        titulo = ws.cell(row=1, column=col).value
-        if titulo:
-            cabecalho[str(titulo).strip()] = col
+        # mapeia nome da coluna -> índice, lendo o cabeçalho (linha 1)
+        cabecalho = {}
+        for col in range(1, ws.max_column + 1):
+            titulo = ws.cell(row=1, column=col).value
+            if titulo:
+                cabecalho[str(titulo).strip()] = col
 
-    col_situacao = cabecalho.get("Situação")
-    col_colaborador = cabecalho.get("Colaborador")
-    col_gestor = cabecalho.get("Gestor imediato")
-    col_contato = cabecalho.get("Contato")
+        col_situacao = cabecalho.get("Situação")
+        col_colaborador = cabecalho.get("Colaborador")
+        col_gestor = cabecalho.get("Gestor imediato")
+        col_contato = cabecalho.get("Contato")
 
-    limpar_log()  # limpa o log para testes; comente esta linha para manter histórico
-    log = carregar_log()
-    total_enviadas = 0
+        limpar_log()  # limpa o log para testes; comente esta linha para manter histórico
+        log = carregar_log()
+        total_enviadas = 0
 
-    fila_envio_whatsapp = []
+        fila_envio_whatsapp = []
 
-    for linha in range(2, ws.max_row + 1):
-        situacao = ws.cell(row=linha, column=col_situacao).value if col_situacao else None
-        if SITUACAO_FILTRO and str(situacao).strip() != SITUACAO_FILTRO:
-            continue
-
-        nome_colaborador = ws.cell(row=linha, column=col_colaborador).value
-        nome_gestor = ws.cell(row=linha, column=col_gestor).value
-        contato = ws.cell(row=linha, column=col_contato).value if col_contato else None
-
-        if not nome_colaborador:
-            continue
-
-        for nome_coluna, bloco in MAPA_COLUNA_PARA_BLOCO.items():
-            col_idx = cabecalho.get(nome_coluna)
-            if not col_idx:
+        for linha in range(2, ws.max_row + 1):
+            situacao = ws.cell(row=linha, column=col_situacao).value if col_situacao else None
+            if SITUACAO_FILTRO and str(situacao).strip() != SITUACAO_FILTRO:
                 continue
 
-            valor_data = ws.cell(row=linha, column=col_idx).value
-            if not isinstance(valor_data, (datetime, date)):
+            nome_colaborador = ws.cell(row=linha, column=col_colaborador).value
+            nome_gestor = ws.cell(row=linha, column=col_gestor).value
+            contato = ws.cell(row=linha, column=col_contato).value if col_contato else None
+
+            if not nome_colaborador:
                 continue
 
-            data_evento = valor_data.date() if isinstance(valor_data, datetime) else valor_data
-            if data_evento != hoje:
-                continue
+            for nome_coluna, bloco in MAPA_COLUNA_PARA_BLOCO.items():
+                col_idx = cabecalho.get(nome_coluna)
+                if not col_idx:
+                    continue
 
-            template = templates.get(bloco)
-            if not template:
-                continue
+                valor_data = ws.cell(row=linha, column=col_idx).value
+                if not isinstance(valor_data, (datetime, date)):
+                    continue
 
-            # mensagem para o gestor (com os campos ____________ preenchidos)
-            msg_gestor = preencher_placeholders_gestor(
-                template["gestor"], nome_gestor or "", nome_colaborador or ""
-            )
+                data_evento = valor_data.date() if isinstance(valor_data, datetime) else valor_data
+                if data_evento != hoje:
+                    continue
 
-            chave = f"{contato}|{msg_gestor}"
-            if ja_enviado(log, chave):
-                continue
+                template = templates.get(bloco)
+                if not template:
+                    continue
 
-            # Registra no log ANTES do envio via whatsapp web, conforme solicitado
-            marcar_enviado(log, chave)
-            total_enviadas += 1
+                # mensagem para o gestor (com os campos ____________ preenchidos)
+                msg_gestor = preencher_placeholders_gestor(
+                    template["gestor"], nome_gestor or "", nome_colaborador or ""
+                )
 
-            # Adiciona dados do envio na fila para processamento posterior (após gravar o log)
-            destinatario_final = contato or nome_gestor or "Gestor não informado"
-            fila_envio_whatsapp.append({
-                "destinatario": destinatario_final,
-                "mensagem": msg_gestor,
-                "tipo": f"Gestor - {nome_coluna} - {nome_colaborador}"
-            })
+                chave = f"{contato}|{msg_gestor}"
+                if ja_enviado(log, chave):
+                    continue
 
-    # Gravar todos os dados no log primeiro!
-    salvar_log(log)
-    print(f"\n[LOG] {total_enviadas} envios registrados com sucesso no log_envios.json.")
+                # Registra no log ANTES do envio via whatsapp web, conforme solicitado
+                marcar_enviado(log, chave)
+                total_enviadas += 1
 
-    # Agora inicia o envio das mensagens através do whatsapp web
-    if fila_envio_whatsapp:
-        print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
-        for item in fila_envio_whatsapp:
-            enviar_mensagem(
-                destinatario=item["destinatario"],
-                mensagem=item["mensagem"],
-                tipo=item["tipo"]
-            )
+                # Adiciona dados do envio na fila para processamento posterior (após gravar o log)
+                destinatario_final = contato or nome_gestor or "Gestor não informado"
+                fila_envio_whatsapp.append({
+                    "destinatario": destinatario_final,
+                    "mensagem": msg_gestor,
+                    "tipo": f"Gestor - {nome_coluna} - {nome_colaborador}"
+                })
 
-    print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
+        # Gravar todos os dados no log primeiro!
+        salvar_log(log)
+        print(f"\n[LOG] {total_enviadas} envios registrados com sucesso no log_envios.json.")
+
+        # Agora inicia o envio das mensagens através do whatsapp web
+        if fila_envio_whatsapp:
+            print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
+            for idx, item in enumerate(fila_envio_whatsapp):
+                if idx > 0:
+                    print(f"\nAguardando {DELAY_ENTRE_ENVIOS} segundos antes do próximo envio...")
+                    time.sleep(DELAY_ENTRE_ENVIOS)
+                enviar_mensagem(
+                    destinatario=item["destinatario"],
+                    mensagem=item["mensagem"],
+                    tipo=item["tipo"]
+                )
+
+        print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
+
+    thread = threading.Thread(target=_executar, name="ProcessarPlanilhaThread", daemon=True)
+    thread.start()
+    return thread
 
 
 if __name__ == "__main__":
