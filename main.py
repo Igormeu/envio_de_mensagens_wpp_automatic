@@ -56,6 +56,8 @@ import json
 import re
 import urllib.parse
 import webbrowser
+import time
+import threading
 from datetime import date, datetime
 from pathlib import Path
 
@@ -85,7 +87,10 @@ MAPA_COLUNA_PARA_BLOCO = {
     "90 dias": "75 dias (90 dias)",
 }
 
-DATA_TESTE = date(2026, 7,14) # use None para rodar com a data de hoje
+# Delay em segundos entre os envios de mensagens (60 segundos = 1 minuto)
+DELAY_ENVIOS = 60
+
+DATA_TESTE = date(2026, 7, 14) # use None para rodar com a data de hoje
 DATA_HOJE = date.today()
 
 DATA_REF = DATA_TESTE if DATA_TESTE is not None else DATA_HOJE
@@ -187,7 +192,8 @@ def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
 
     print(f"Abrindo navegador para: {whatsapp_url}")
     try:
-        webbrowser.open(whatsapp_url)
+        # Usando new=0 para abrir na mesma janela/aba se possível ("abrir somente uma tela")
+        webbrowser.open(whatsapp_url, new=0)
     except Exception as e:
         print(f"Erro ao abrir navegador para {destinatario}: {e}")
 
@@ -304,7 +310,10 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     # Agora inicia o envio das mensagens através do whatsapp web
     if fila_envio_whatsapp:
         print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
-        for item in fila_envio_whatsapp:
+        for i, item in enumerate(fila_envio_whatsapp):
+            if i > 0:
+                print(f"[WHATSAPP] Aguardando {DELAY_ENVIOS} segundos antes do próximo envio para evitar flooding...")
+                time.sleep(DELAY_ENVIOS)
             enviar_mensagem(
                 destinatario=item["destinatario"],
                 mensagem=item["mensagem"],
@@ -314,5 +323,38 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
 
 
+# ==========================================================================
+# INICIALIZAÇÃO EM SEGUNDO PLANO
+# ==========================================================================
+
+def iniciar_processamento_background(caminho=CAMINHO_PLANILHA):
+    """
+    Inicia o processamento da planilha e o envio de mensagens em segundo plano (background thread).
+    Isso garante que o usuário possa continuar trabalhando enquanto o processo é executado.
+    """
+    print("[BACKGROUND] Iniciando o processo de envio em segundo plano...")
+    thread = threading.Thread(
+        target=processar_planilha,
+        args=(caminho,),
+        name="WhatsAppBackgroundThread",
+        daemon=False  # Não-daemon para manter o processo ativo até o término dos envios
+    )
+    thread.start()
+    print("[BACKGROUND] O processo foi iniciado em segundo plano com sucesso! Você pode continuar trabalhando normalmente.")
+    return thread
+
+
 if __name__ == "__main__":
-    enviar_mensagem("+55 85 99621-2954", "Teste de envio de mensagem via WhatsApp Web.", "Teste")
+    if Path(CAMINHO_PLANILHA).exists():
+        iniciar_processamento_background(CAMINHO_PLANILHA)
+    else:
+        print(f"Erro: A planilha '{CAMINHO_PLANILHA}' não foi encontrada.")
+        print("Executando teste de envio em segundo plano...")
+        # Fallback para teste de envio direto em background caso a planilha não exista
+        teste_thread = threading.Thread(
+            target=enviar_mensagem,
+            args=("+55 85 99621-2954", "Teste de envio de mensagem via WhatsApp Web em segundo plano.", "Teste"),
+            daemon=False
+        )
+        teste_thread.start()
+        print("[BACKGROUND] Teste de envio em segundo plano iniciado.")
