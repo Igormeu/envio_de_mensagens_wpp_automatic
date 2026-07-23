@@ -60,12 +60,15 @@ from datetime import date, datetime
 from pathlib import Path
 
 import openpyxl
+import threading
+import time
 
 # ==========================================================================
 # CONFIGURAÇÕES — ajuste aqui
 # ==========================================================================
 
 CAMINHO_PLANILHA = "Acompanhamento_da_experiência.xlsx"
+DELAY_ENVIOS = 60  # Delay de até 1 minuto (60 segundos) entre os envios de mensagem
 ABA_ACOMPANHAMENTO = "Acompanhamento"
 ABA_MENSAGENS = "Mensagens"
 
@@ -187,7 +190,7 @@ def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
 
     print(f"Abrindo navegador para: {whatsapp_url}")
     try:
-        webbrowser.open(whatsapp_url)
+        webbrowser.open(whatsapp_url, new=0)
     except Exception as e:
         print(f"Erro ao abrir navegador para {destinatario}: {e}")
 
@@ -304,7 +307,10 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     # Agora inicia o envio das mensagens através do whatsapp web
     if fila_envio_whatsapp:
         print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
-        for item in fila_envio_whatsapp:
+        for i, item in enumerate(fila_envio_whatsapp):
+            if i > 0:
+                print(f"[WHATSAPP] Aguardando {DELAY_ENVIOS} segundos antes do próximo envio para evitar excesso de abas/flooding...")
+                time.sleep(DELAY_ENVIOS)
             enviar_mensagem(
                 destinatario=item["destinatario"],
                 mensagem=item["mensagem"],
@@ -314,5 +320,34 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
 
 
+def iniciar_processamento_background(caminho=CAMINHO_PLANILHA):
+    """
+    Inicia o processamento da planilha e o envio de mensagens em segundo plano (background thread).
+    Isso garante que o usuário possa continuar trabalhando enquanto o processo é executado.
+    """
+    print("[BACKGROUND] Iniciando o processo de envio em segundo plano...")
+    thread = threading.Thread(
+        target=processar_planilha,
+        args=(caminho,),
+        name="WhatsAppBackgroundThread",
+        daemon=False  # Mantém o processo ativo até que todas as mensagens sejam enviadas
+    )
+    thread.start()
+    print("[BACKGROUND] O processo foi iniciado em segundo plano com sucesso! Você pode continuar trabalhando normalmente.")
+    return thread
+
+
 if __name__ == "__main__":
-    enviar_mensagem("+55 85 99621-2954", "Teste de envio de mensagem via WhatsApp Web.", "Teste")
+    if Path(CAMINHO_PLANILHA).exists():
+        iniciar_processamento_background(CAMINHO_PLANILHA)
+    else:
+        print(f"Erro: A planilha '{CAMINHO_PLANILHA}' não foi encontrada.")
+        print("Executando teste de envio em segundo plano...")
+        # Fallback para teste de envio direto em background caso a planilha não exista
+        teste_thread = threading.Thread(
+            target=enviar_mensagem,
+            args=("+55 85 99621-2954", "Teste de envio de mensagem via WhatsApp Web em segundo plano.", "Teste"),
+            daemon=False
+        )
+        teste_thread.start()
+        print("[BACKGROUND] Teste de envio em segundo plano iniciado.")
