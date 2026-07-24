@@ -56,6 +56,8 @@ import json
 import re
 import urllib.parse
 import webbrowser
+import threading
+import time
 from datetime import date, datetime
 from pathlib import Path
 
@@ -64,6 +66,8 @@ import openpyxl
 # ==========================================================================
 # CONFIGURAÇÕES — ajuste aqui
 # ==========================================================================
+
+DELAY_ENVIOS = 60 # delay em segundos entre envios de mensagens
 
 CAMINHO_PLANILHA = "Acompanhamento_da_experiência.xlsx"
 ABA_ACOMPANHAMENTO = "Acompanhamento"
@@ -187,9 +191,24 @@ def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
 
     print(f"Abrindo navegador para: {whatsapp_url}")
     try:
-        webbrowser.open(whatsapp_url)
+        webbrowser.open(whatsapp_url, new=0)
     except Exception as e:
         print(f"Erro ao abrir navegador para {destinatario}: {e}")
+
+
+def enviar_mensagens_background(fila_envio_whatsapp):
+    """
+    Executa o envio das mensagens na fila em segundo plano com delay entre os envios.
+    """
+    for i, item in enumerate(fila_envio_whatsapp):
+        enviar_mensagem(
+            destinatario=item["destinatario"],
+            mensagem=item["mensagem"],
+            tipo=item["tipo"]
+        )
+        if i < len(fila_envio_whatsapp) - 1:
+            print(f"[WHATSAPP] Aguardando {DELAY_ENVIOS} segundos antes do próximo envio...")
+            time.sleep(DELAY_ENVIOS)
 
 
 # ==========================================================================
@@ -301,15 +320,14 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     salvar_log(log)
     print(f"\n[LOG] {total_enviadas} envios registrados com sucesso no log_envios.json.")
 
-    # Agora inicia o envio das mensagens através do whatsapp web
+    # Agora inicia o envio das mensagens através do whatsapp web em segundo plano
     if fila_envio_whatsapp:
-        print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
-        for item in fila_envio_whatsapp:
-            enviar_mensagem(
-                destinatario=item["destinatario"],
-                mensagem=item["mensagem"],
-                tipo=item["tipo"]
-            )
+        print("\n[WHATSAPP] Iniciando o envio das mensagens em segundo plano através do WhatsApp Web...")
+        threading.Thread(
+            target=enviar_mensagens_background,
+            args=(fila_envio_whatsapp,),
+            daemon=False
+        ).start()
 
     print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
 
