@@ -54,6 +54,8 @@ automatica-mente todo dia, agende no sistema operacional:
 
 import json
 import re
+import threading
+import time
 import urllib.parse
 import webbrowser
 from datetime import date, datetime
@@ -68,6 +70,9 @@ import openpyxl
 CAMINHO_PLANILHA = "Acompanhamento_da_experiência.xlsx"
 ABA_ACOMPANHAMENTO = "Acompanhamento"
 ABA_MENSAGENS = "Mensagens"
+
+# Delay em segundos entre os envios (até 1 minuto / 60 segundos por padrão)
+DELAY_ENVIOS = 60
 
 # Só processa linhas com esta situação (deixe None para processar todas)
 SITUACAO_FILTRO = "Acompanhando"
@@ -187,7 +192,7 @@ def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
 
     print(f"Abrindo navegador para: {whatsapp_url}")
     try:
-        webbrowser.open(whatsapp_url)
+        webbrowser.open(whatsapp_url, new=0)
     except Exception as e:
         print(f"Erro ao abrir navegador para {destinatario}: {e}")
 
@@ -304,7 +309,10 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     # Agora inicia o envio das mensagens através do whatsapp web
     if fila_envio_whatsapp:
         print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
-        for item in fila_envio_whatsapp:
+        for i, item in enumerate(fila_envio_whatsapp):
+            if i > 0:
+                print(f"\n[WHATSAPP] Aguardando delay de {DELAY_ENVIOS} segundos para o próximo envio...")
+                time.sleep(DELAY_ENVIOS)
             enviar_mensagem(
                 destinatario=item["destinatario"],
                 mensagem=item["mensagem"],
@@ -314,5 +322,17 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
 
 
+def iniciar_processamento_em_segundo_plano(caminho=CAMINHO_PLANILHA):
+    """
+    Executa todo o processamento da planilha e envio de mensagens em segundo plano
+    (em uma nova thread), liberando o thread principal.
+    """
+    thread = threading.Thread(target=processar_planilha, args=(caminho,), name="Thread-Processamento-Planilha")
+    thread.start()
+    print("[SISTEMA] Processo de envio iniciado em segundo plano (Thread dedicada).")
+    print("[SISTEMA] Você pode continuar trabalhando enquanto o processamento é executado.")
+    return thread
+
+
 if __name__ == "__main__":
-    enviar_mensagem("+55 85 99621-2954", "Teste de envio de mensagem via WhatsApp Web.", "Teste")
+    iniciar_processamento_em_segundo_plano()
