@@ -54,6 +54,8 @@ automatica-mente todo dia, agende no sistema operacional:
 
 import json
 import re
+import threading
+import time
 import urllib.parse
 import webbrowser
 from datetime import date, datetime
@@ -68,6 +70,9 @@ import openpyxl
 CAMINHO_PLANILHA = "Acompanhamento_da_experiência.xlsx"
 ABA_ACOMPANHAMENTO = "Acompanhamento"
 ABA_MENSAGENS = "Mensagens"
+
+# Delay em segundos entre envios de mensagens consecutivas
+DELAY_ENVIOS = 60
 
 # Só processa linhas com esta situação (deixe None para processar todas)
 SITUACAO_FILTRO = "Acompanhando"
@@ -187,7 +192,7 @@ def enviar_mensagem(destinatario: str, mensagem: str, tipo: str):
 
     print(f"Abrindo navegador para: {whatsapp_url}")
     try:
-        webbrowser.open(whatsapp_url)
+        webbrowser.open(whatsapp_url, new=0)
     except Exception as e:
         print(f"Erro ao abrir navegador para {destinatario}: {e}")
 
@@ -216,6 +221,28 @@ def ja_enviado(log, chave):
 
 def marcar_enviado(log, chave):
     log[chave] = datetime.now().isoformat()
+
+
+# ==========================================================================
+# ENVIO EM SEGUNDO PLANO
+# ==========================================================================
+
+def _enviar_fila_background(fila):
+    """
+    Processa a fila de envios de mensagens em segundo plano (background thread).
+    Aplica um delay de DELAY_ENVIOS segundos entre cada envio consecutivo.
+    """
+    total = len(fila)
+    for i, item in enumerate(fila):
+        enviar_mensagem(
+            destinatario=item["destinatario"],
+            mensagem=item["mensagem"],
+            tipo=item["tipo"]
+        )
+        # Se não for o último item da fila, aplica o delay
+        if i < total - 1:
+            print(f"[WHATSAPP] Aguardando delay de {DELAY_ENVIOS} segundos antes do próximo envio...")
+            time.sleep(DELAY_ENVIOS)
 
 
 # ==========================================================================
@@ -301,15 +328,15 @@ def processar_planilha(caminho=CAMINHO_PLANILHA):
     salvar_log(log)
     print(f"\n[LOG] {total_enviadas} envios registrados com sucesso no log_envios.json.")
 
-    # Agora inicia o envio das mensagens através do whatsapp web
+    # Agora inicia o envio das mensagens através do whatsapp web em segundo plano
     if fila_envio_whatsapp:
-        print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web...")
-        for item in fila_envio_whatsapp:
-            enviar_mensagem(
-                destinatario=item["destinatario"],
-                mensagem=item["mensagem"],
-                tipo=item["tipo"]
-            )
+        print("\n[WHATSAPP] Iniciando o envio das mensagens através do WhatsApp Web em segundo plano...")
+        thread = threading.Thread(
+            target=_enviar_fila_background,
+            args=(fila_envio_whatsapp,),
+            daemon=True
+        )
+        thread.start()
 
     print(f"\nConcluído. Processo finalizado para {hoje.isoformat()}.")
 
